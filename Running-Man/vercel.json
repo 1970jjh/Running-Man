@@ -5,7 +5,7 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ],
@@ -20,7 +20,12 @@
         {
           "key": "X-Content-Type-Options",
           "value": "nosniff"
-        },
+        }
+      ]
+    },
+    {
+      "source": "/((?!api/).*)",
+      "headers": [
         {
           "key": "Access-Control-Allow-Origin",
           "value": "*"

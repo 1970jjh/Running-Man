@@ -15,6 +15,6 @@ View your app in AI Studio: https://ai.studio/apps/drive/16YRjO-EE493863kITb9o7W
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+2. (AI 분석을 쓰려면) Vercel 프로젝트 환경변수에 `GEMINI_API_KEY` 를 등록하세요. 키는 서버 함수 `api/gemini.js` 에서만 사용되며 브라우저로 전달되지 않습니다. `VITE_` 로 시작하는 이름으로 키를 등록하면 브라우저에 노출되므로 사용하지 마세요. 로컬 `npm run dev` 에서는 서버 함수가 없어 샘플 분석 결과가 표시됩니다.
 3. Run the app:
    `npm run dev`

@@ -3,8 +3,37 @@
 import { Transaction } from './types';
 import { INFO_CARD_IMAGES } from './constants';
 
-// Gemini API 키 (환경변수로 관리)
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || '';
+// Gemini 호출은 서버 프록시(api/gemini.js)를 거칩니다.
+// API 키는 Vercel 서버 환경변수(GEMINI_API_KEY)에만 있고, 브라우저 번들에는 포함되지 않습니다.
+const GEMINI_PROXY_URL = '/api/gemini';
+
+// 서버에 키가 설정되지 않았거나 프록시가 없는 환경(로컬 vite dev 등)이면 이후 호출을 생략합니다.
+let aiUnavailable = false;
+
+type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
+
+const callGemini = async (
+  parts: GeminiPart[],
+  generationConfig: { temperature: number; maxOutputTokens: number }
+): Promise<string> => {
+  const response = await fetch(GEMINI_PROXY_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ parts, generationConfig })
+  });
+
+  if (response.status === 503 || response.status === 404) {
+    aiUnavailable = true;
+  }
+  if (!response.ok) {
+    throw new Error(`Gemini proxy error: ${response.status}`);
+  }
+
+  const data = await response.json();
+  return typeof data.text === 'string' ? data.text : '';
+};
 
 // 종목 인덱스 -> 종목 ID 매핑
 const STOCK_INDEX_TO_ID: { [key: number]: string } = {
@@ -141,7 +170,7 @@ const analyzeInfoCardImages = async (
   infoCards: { cardId: string; imageUrl: string }[],
   maxRounds: number
 ): Promise<{ [cardId: string]: string }> => {
-  if (!GEMINI_API_KEY || infoCards.length === 0) {
+  if (aiUnavailable || infoCards.length === 0) {
     return {};
   }
 
@@ -151,44 +180,34 @@ const analyzeInfoCardImages = async (
   const cardsToAnalyze = infoCards.slice(0, 5);
 
   for (const card of cardsToAnalyze) {
+    if (aiUnavailable) break;
+
     try {
       const base64Image = await fetchImageAsBase64(card.imageUrl);
       if (!base64Image) continue;
 
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              {
-                inlineData: {
-                  mimeType: 'image/jpeg',
-                  data: base64Image
-                }
-              },
-              {
-                text: `이 이미지는 모의투자 게임의 정보 카드입니다. 카드 ID는 "${card.cardId}"입니다.
+      const text = await callGemini(
+        [
+          {
+            inlineData: {
+              mimeType: 'image/jpeg',
+              data: base64Image
+            }
+          },
+          {
+            text: `이 이미지는 모의투자 게임의 정보 카드입니다. 카드 ID는 "${card.cardId}"입니다.
 이 정보 카드의 내용을 분석하여 투자 판단에 어떤 도움이 되는지 2-3문장으로 요약해주세요.
 주가 상승/하락 힌트가 있다면 언급해주세요. 한국어로 답변해주세요.`
-              }
-            ]
-          }],
-          generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 256,
           }
-        })
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        if (text) {
-          results[card.cardId] = text;
+        ],
+        {
+          temperature: 0.3,
+          maxOutputTokens: 256,
         }
+      );
+
+      if (text) {
+        results[card.cardId] = text;
       }
     } catch (error) {
       console.error(`카드 ${card.cardId} 분석 실패:`, error);
@@ -204,45 +223,25 @@ export const analyzeTeamPerformance = async (input: AnalysisInput): Promise<Anal
   // 정보카드 기반 투자 vs 협상 투자 분석
   const investmentAnalysis = analyzeInvestmentDecisions(transactionHistory, unlockedCards, maxRounds);
 
-  // 정보카드 이미지 분석 (API 키가 있을 때만)
-  let cardImageAnalysis: { [cardId: string]: string } = {};
-  if (GEMINI_API_KEY) {
-    const infoCardImages = getInfoCardImageUrls(unlockedCards);
-    cardImageAnalysis = await analyzeInfoCardImages(infoCardImages, maxRounds);
-  }
+  // 정보카드 이미지 분석 (서버에 키가 설정되어 있을 때만 동작)
+  const infoCardImages = getInfoCardImageUrls(unlockedCards);
+  const cardImageAnalysis = await analyzeInfoCardImages(infoCardImages, maxRounds);
 
-  if (!GEMINI_API_KEY) {
-    // API 키가 없으면 샘플 분석 결과 반환
+  if (aiUnavailable) {
+    // 서버에 API 키가 없으면 샘플 분석 결과 반환
     return generateSampleAnalysis(input, investmentAnalysis);
   }
 
   try {
     const prompt = buildAnalysisPrompt(input, investmentAnalysis, cardImageAnalysis);
 
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [{
-          parts: [{
-            text: prompt
-          }]
-        }],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 2048,
-        }
-      })
-    });
-
-    if (!response.ok) {
-      throw new Error(`Gemini API error: ${response.status}`);
-    }
-
-    const data = await response.json();
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const text = await callGemini(
+      [{ text: prompt }],
+      {
+        temperature: 0.7,
+        maxOutputTokens: 2048,
+      }
+    );
 
     return parseAnalysisResponse(text, input, investmentAnalysis);
   } catch (error) {
